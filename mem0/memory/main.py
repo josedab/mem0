@@ -40,6 +40,7 @@ from mem0.utils.factory import (
     VectorStoreFactory,
     RerankerFactory,
 )
+from mem0.cache import CacheManager
 
 # Suppress SWIG deprecation warnings globally
 warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*SwigPy.*")
@@ -192,9 +193,12 @@ class Memory(MemoryBase):
         self.reranker = None
         if config.reranker:
             self.reranker = RerankerFactory.create(
-                config.reranker.provider, 
+                config.reranker.provider,
                 config.reranker.config
             )
+
+        # Initialize cache manager
+        self.cache_manager = CacheManager(self.config.cache)
 
         self.enable_graph = False
 
@@ -618,6 +622,13 @@ class Memory(MemoryBase):
             dict: Retrieved memory.
         """
         capture_event("mem0.get", self, {"memory_id": memory_id, "sync_type": "sync"})
+
+        # Try to get from cache first
+        cached_memory = self.cache_manager.get_memory(memory_id)
+        if cached_memory is not None:
+            logger.debug(f"Retrieved memory {memory_id} from cache")
+            return cached_memory
+
         memory = self.vector_store.get(vector_id=memory_id)
         if not memory:
             return None
@@ -647,6 +658,9 @@ class Memory(MemoryBase):
         additional_metadata = {k: v for k, v in memory.payload.items() if k not in core_and_promoted_keys}
         if additional_metadata:
             result_item["metadata"] = additional_metadata
+
+        # Cache the result
+        self.cache_manager.set_memory(memory_id, result_item)
 
         return result_item
 
@@ -1009,6 +1023,10 @@ class Memory(MemoryBase):
         existing_embeddings = {data: self.embedding_model.embed(data, "update")}
 
         self._update_memory(memory_id, data, existing_embeddings)
+
+        # Invalidate cache for updated memory
+        self.cache_manager.delete_memory(memory_id)
+
         return {"message": "Memory updated successfully!"}
 
     def delete(self, memory_id):
@@ -1020,6 +1038,10 @@ class Memory(MemoryBase):
         """
         capture_event("mem0.delete", self, {"memory_id": memory_id, "sync_type": "sync"})
         self._delete_memory(memory_id)
+
+        # Invalidate cache for deleted memory
+        self.cache_manager.delete_memory(memory_id)
+
         return {"message": "Memory deleted successfully!"}
 
     def delete_all(self, user_id: Optional[str] = None, agent_id: Optional[str] = None, run_id: Optional[str] = None):
@@ -1259,9 +1281,12 @@ class AsyncMemory(MemoryBase):
         self.reranker = None
         if config.reranker:
             self.reranker = RerankerFactory.create(
-                config.reranker.provider, 
+                config.reranker.provider,
                 config.reranker.config
             )
+
+        # Initialize cache manager
+        self.cache_manager = CacheManager(self.config.cache)
 
         self.enable_graph = False
 
@@ -1662,6 +1687,13 @@ class AsyncMemory(MemoryBase):
             dict: Retrieved memory.
         """
         capture_event("mem0.get", self, {"memory_id": memory_id, "sync_type": "async"})
+
+        # Try to get from cache first
+        cached_memory = self.cache_manager.get_memory(memory_id)
+        if cached_memory is not None:
+            logger.debug(f"Retrieved memory {memory_id} from cache (async)")
+            return cached_memory
+
         memory = await asyncio.to_thread(self.vector_store.get, vector_id=memory_id)
         if not memory:
             return None
@@ -1691,6 +1723,9 @@ class AsyncMemory(MemoryBase):
         additional_metadata = {k: v for k, v in memory.payload.items() if k not in core_and_promoted_keys}
         if additional_metadata:
             result_item["metadata"] = additional_metadata
+
+        # Cache the result
+        self.cache_manager.set_memory(memory_id, result_item)
 
         return result_item
 
@@ -2068,6 +2103,10 @@ class AsyncMemory(MemoryBase):
         existing_embeddings = {data: embeddings}
 
         await self._update_memory(memory_id, data, existing_embeddings)
+
+        # Invalidate cache for updated memory
+        self.cache_manager.delete_memory(memory_id)
+
         return {"message": "Memory updated successfully!"}
 
     async def delete(self, memory_id):
@@ -2079,6 +2118,10 @@ class AsyncMemory(MemoryBase):
         """
         capture_event("mem0.delete", self, {"memory_id": memory_id, "sync_type": "async"})
         await self._delete_memory(memory_id)
+
+        # Invalidate cache for deleted memory
+        self.cache_manager.delete_memory(memory_id)
+
         return {"message": "Memory deleted successfully!"}
 
     async def delete_all(self, user_id=None, agent_id=None, run_id=None):
